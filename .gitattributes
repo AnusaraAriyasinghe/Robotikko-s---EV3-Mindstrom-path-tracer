@@ -1,0 +1,2 @@
+# The EV3 runs Linux: keep Linux line endings so main.py's first line works on the brick.
+*.py text eol=lf
