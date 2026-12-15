@@ -1,3 +1,0 @@
-I'm building the code for our physical LEGO EV3 robot. Please read
-ev3_robot/ROBOT_NOTES.md (and the files in ev3_robot/) and help me
-continue from the current step in the plan.
