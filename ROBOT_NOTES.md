@@ -26,7 +26,7 @@
 | 1 | Sensor calibration (`calibrate_sensors.py`) | Real numbers for black, white, edge, pads, IR vs distance, read speed | first run done; maybe redo with sensor lower |
 | 2 | Drive calibration: drive 1 m, spin 360°, measure | Real `WHEEL_DIAMETER` and `AXLE_TRACK` for tracks | done: 31.5 mm / 171 mm |
 | 3 | PID edge follower (baseline) | Lap time + line losses on a test loop | first version ready (`line_follower.py`, P only) |
-| 4 | Q-learning edge follower (after lesson 2 in `q_learning_lessons`) | Same measurements, compared with step 3. Keep the better one | |
+| 4 | Q-learning edge follower (after lesson 2 in `q_learning_lessons`) | Same measurements, compared with step 3. Keep the better one | done: Q (correction design, trained on the mat) beats P on E1 -> J1 |
 | 5 | Junction + pad detection with one sensor | Reliable "junction here" / "pad colour" events | |
 | 6 | Rocks with the IR sensor | Stop/turn distance that works | |
 | 7 | Port the state machine + BFS map from the Webots `ello_main` | Full mission | |
@@ -198,3 +198,84 @@ Missing pieces, done next: pad colours (RGB) and the edge switch. Then a route r
 - **Test (top line from START facing west, every 200 mm, junctions off, 30 s):** 5 of 5 hops on the line worked (21-28 deg each, alternating sides). Sweep readings 15 -> 22-24 -> 15.
   - After every hop the robot points about 22 deg off the line, so the sensor runs onto black about 0.1 s later and a short corner move (8-11 deg) straightens it. Works, costs about 0.4 s. Possible improvement later: drive slowly for a few cm after a hop so the follower straightens up before reaching black.
   - 6th hop "failed" correctly: the robot had been pulled into J5 (left edge, junctions off) onto the RED pad; the sweep read 42-50 and found no far edge, so it turned back. **Rule for the route: never switch edges on a pad or at a junction.**
+
+## Step 5b part 2: pads in the follower
+- `line_follower.py`: a reading above 30, or 3 "black" readings that a quick RGB check (`looks_blue`) says are BLUE, start a **pad crossing**: turn back to the heading it had while riding the edge (error < 3), switch to RGB, drive straight, name every reading. Leave after 5 non-pad readings in a row. Pad = colour seen at least 8 times. Logged as `PAD <colour> at ...`, with a beep; `pads seen:` at the end.
+- `STOP_ON_PAD = "YELLOW"` stops as soon as yellow is confirmed (sensor about 8 mm onto the pad; the robot's body is still mostly before it, since the sensor is 80 mm ahead). To check: what does "stop inside yellow" mean in the rules?
+- PC test with a pretend robot: red crossed and named, blue crossed (no U-turn), stop on yellow works.
+- **Test 1 on the mat (bottom line from J7 heading west, right edge):** GREEN crossed (117 mm, 93 green readings) ✅, BLUE crossed (102 mm) with **no U-turn** ✅.
+  - At J6 the reflection reached **31** (green reads 32-34): counted as a "bright" pad check, found no colour, drove 45 mm blind = an accidental "pass". J6 must be TAKEN in the mission (legs 3 and 6).
+    Fix: after a bright reading, creep PAD_DECIDE_MM (12 mm) in RGB; no pad colour by then = white tape = junction: back up 12 mm and let the junction move decide. PC test: red = pad, blue = pad, bright J6 = junction (take: back 12, drive 80, turn 90). Not yet run on the robot.
+  - After blue the robot followed with readings 20-22 (more on the white than on the edge) for 2.5 s, then lost the line near C2 and stopped after a 270 deg search. Cause not clear yet.
+- **Test 1 again (after the J6 fix):** GREEN ✅ BLUE ✅, J6 no longer mistaken for a pad ✅.
+  - After each pad the robot landed on BLACK beside the line (after green: 3 corner moves, "side-tracked"). A 3-4 deg heading error over a 10-15 cm pad moves the sensor 7-10 mm sideways.
+    Change: `PAD_AIM_DEG = 4`: cross pads aimed 4 deg towards the line, so drift lands on the white (smooth) instead of black (line lost). To be measured.
+  - **Both runs ended at about 920-950 mm, near C2:** after blue, readings 20-24 while steering right for about 2 s (turning into C2?), then black, and a 270 deg search never saw more than 9-10. Cause unknown; needs an eyewitness.
+- **Test 1, 3rd run (PAD_AIM_DEG = 4):** GREEN crossed, and straight after it the robot was following again (readings 22-24, slightly on the white) with **no corner moves** ✅ (before: 3). Keep PAD_AIM_DEG = 4.
+  - It then turned about 120 deg right in 44 cm: pulled north into J6 (junction moves were off, so that's luck again), so blue and C2 weren't reached.
+  - Next test runs use `JUNCTION_ACTION = "pass"`, so J6 is crossed every time and the route is the same each run.
+- **Test 2 (red line, west from J8, right edge, junctions off):** RED crossed and named correctly twice (west 116 mm, and back east 135 mm) ✅.
+  - At J5 (red line meets the LEFT vertical line C1-J5-C2): corner moves, then it followed something reading only **10-11** for 3.4 s, then turned round and came back over red.
+  - **Open:** the C2 stops (twice) were also on the left vertical line, where a 270 deg search never saw more than 9-10. Guess: the left vertical line's tape reads much darker than the others (about 10 instead of 26). To measure: sensor over the middle of that line (between J5 and C2), read over SSH.
+- **Test 3 (stop on yellow), 1st try:** did NOT stop: the log header says `JUNCTION off`, so an older upload ran (without STOP_ON_PAD). YELLOW was named correctly on all 6 crossings (first one 164 mm = the long side). Without the stop it drove on to C4, lost the line, turned 139 deg and came back over yellow.
+  - Start screen and log header now show STOP_ON_PAD, so the running settings can be checked before pressing CENTER.
+  - Also seen again: after a pad, the robot rides on the white (reading 20-22) and loses the line at the next corner (C4 here, C2 before). Look at this after test 3.
+- `STOP_INTO_PAD_MM = 30`: with STOP_ON_PAD, stop when the sensor is 30 mm past its first reading of that pad (was: as soon as confirmed, about 8 mm). PC test: stopped 31 mm into yellow.
+- **Test 3 (stop on yellow, +30 mm), 2nd try:** ✅ `stopped on YELLOW`: about 10 mm of mixed edge readings, then 21 yellow readings, stopped with the sensor about 30 mm onto the pad. Following before it clean (error 1.9, no losses).
+
+### Status after the pad tests
+| Building block | Status |
+|---|---|
+| Follow either edge | ✅ |
+| Pass a junction | ✅ |
+| Take a junction | ✅ facing east; one run facing WEST still owed |
+| Corners (outside) | ✅ jerky (CORNER_DRIVE_ON = 0 for table-edge safety) |
+| Pads: name and cross (green, red, blue, yellow) | ✅ |
+| Stop on yellow | ✅ |
+| Edge switch | ✅ (small wobble after each hop) |
+Open problems:
+1. After a pad, the robot rides on the white (20-24) and loses the line at the next corner (C2 after blue twice, C4 after yellow once).
+2. The left vertical line (C1-J5-C2) may read much darker than the others (followed something reading 10-11; search near C2 never saw more than 9-10). To measure.
+Next: route runner (the mission list), after looking at the two open problems.
+
+## Decision (2026-12-15): the competition map is NOT known in advance
+The final run may be on a different, unseen map. So the robot must find its way itself (explore), not follow a hand-made route. What carries over to any map: line following (either edge), junction take/pass, corners, edge switch, pad colours/crossing, stop on yellow (re-run the sensor calibration and `pad_test` on a new mat). The route list above was for THIS map only.
+Next: Q-learning line follower (step 4), then exploration (replaces the "route runner").
+
+## Step 4: Q-learning line follower
+- `qlearn.py` (shared): state = where the sensor is (error in 7 bands) x which way it's moving (to black / steady / to white) = 21 states. Actions = 7 turn rates (-60, -30, -12, 0, 12, 30, 60 deg/s; flipped for the left edge). Reward = 1 on the edge down to 0 far off, -10 when the line is lost. Standard Q-learning update, alpha 0.2, gamma 0.9.
+- `q_sim_train.py` (PC): simple simulator (curvy 25 mm tape, sensor 80 mm ahead, blurred noisy readings, steering lag), 800 episodes in about 10 s, saves `q_start.dat`.
+  - Learning: 0.7 s on the line at first -> about 50 s of 60 at the end.
+  - Same 50 simulated lines, no exploring: **Q avg error 2.72, P (KP 4) 3.11; both lost 9/50** (curves too tight for +-60 deg/s at 60 mm/s; a limit of the test lines). 2000 episodes: same result.
+  - Learned rule is sensible: black side -> steer left, white side -> steer right, on the edge -> straight / slight.
+- `q_follower.py` (robot): loads `q_table.txt` (robot-learned) or else `q_start.dat`; episodes start with CENTER; learns while driving (EPSILON 0.1) and saves `q_table.txt` after each episode; logs to `q_log.txt`. `TRAIN = False` = measure only. `CONTROLLER = "P"` = plain P rule with the same speed/timing/measurements, for a fair comparison. Not run on the robot yet.
+- Brick files: `q_start.dat` is uploaded by F5; `q_table.txt` / `q_log.txt` stay on the brick (.txt isn't uploaded). Delete `q_table.txt` on the brick to start over from the PC table.
+- **Test stretch for step 4:** right vertical line from just above E1 north to J1 (right edge; J7's branch is on the left, so ignored). About 50 cm until the sensor reaches J1, where the episode ends ("lost the line" at about 480-500 mm = complete).
+- **Stage 1a, P follower (KP 4, 60 mm/s, 30 ms steps):** 500 mm err 1.63 | 163 mm err 1.97 (lost early) | 479 mm err 1.50 | 497 mm err 1.21. **3 of 4 complete, avg error 1.45 on the complete runs.**
+- **Stage 1b, PC table on the robot (MEASURE):** 4 of 4 lost the line after about 20 mm / 0.4 s (P: 3 of 4 complete). The table was far too jumpy (e.g. "bit white / steady" -> hard right 60 deg/s; P would steer about 10).
+- **Why (found in the simulator):** the real robot reacts to readings about 2 steps (60 ms) old. With that delay the simulator reproduces the failure (table lost in 0.3-0.8 s) while P survives. The first simulator had no delay and too little noise.
+  Calibrated simulator: readings 2 steps old, motors react at once, noise +-1.5 (P err about 2.3-2.6 on a straight, real 1.45; first table survives 0.8 s, real 0.4 s).
+- **Experiments in the calibrated simulator (50 test lines each):**
+  | Design | Result vs P |
+  |---|---|
+  | Q from zero, 7 raw turn rates (any curves, gentler actions, more episodes) | never learns: lost 50/50 |
+  | Q started from the P rule, raw turn rates | learning made it WORSE: lost 50/50 (P 9/50 straight) |
+  | + previous action in the state, 30 ms decisions | lost 50/50 |
+  | + previous action, 90 ms decisions | better than P at 90 ms (35 vs 50 lost) but P at 90 ms is much worse than P at 30 ms |
+  | **Q learns a correction on top of P** (turn = 4 x error + correction, 7 corrections -12..+12) | **safe (never falls apart), about equal to P**: curvy 18/50 lost err 4.66 vs P 21/50 err 5.29; straight 14/50 err 3.56 vs P 9/50 err 3.38 |
+  Why raw Q fails: the result of an action shows up 2 decisions later, so it blames the wrong actions; and when the P action in a state sometimes ends in a loss, its value drops below untried actions (0) and the robot switches to a wild action.
+- **Decision: correction design** (turn = 4 x error + a correction chosen by the Q-table). Implemented in qlearn.py / q_sim_train.py / q_follower.py. Q values start at 5 with "no correction" at 5.5, so the robot starts as plain P.
+  - Calibrated simulator now: readings 2 steps old, motors instant, noise +-1.5, gentle curves; 2000 episodes, alpha 0.1, epsilon 0.2 -> 0.05.
+  - The "which way is it moving" threshold was 1 point, but noise is +-1.5, so that half of the state was mostly random. `TREND_STEP = 2.5` (smoothing readings instead made it worse: more delay).
+  - Simulator result, 4 training starts: about EQUAL to P (curvy lost 17/21/21/25 vs P 21; straight 9/9/11/8 vs P 9). The saved q_start.dat is from the start that did 17 vs 21 on curves. P seems close to the best possible in the simulator; the real robot is easier (P err 1.45 vs about 3.3 simulated), so real training may still find something.
+  - Next: stage 1b again (Q, MEASURE) on E1 -> J1, then stage 2 (train on the mat), stage 3 (measure). Keep Q only if it beats P (3 of 4 complete, err 1.45).
+- **Stage 1b again (correction design, PC table, MEASURE) on E1 -> J1:** 504 / 496 / 491 / 506 mm, err 2.91 / 3.08 / 3.02 / 3.06. **4 of 4 complete** (P: 3 of 4) but **error about 3.0** (P: 1.45), reward 185-192 per run (P: 217-233). More reliable, but wobblier: the simulator's corrections don't suit the real robot. Next: stage 2, train on the mat.
+- **Stage 2, training on the mat (E1 -> J1, epsilon 0.1, 17 episodes):** all 17 complete. Error fell steadily: episodes 1-5 err 1.80-2.03, 6-10 1.58-1.89, 11-15 1.22-1.48, 16-17 1.33-1.37; reward 210 -> 214-231. Learned table saved on the brick as q_table.txt. Next: stage 3 (MEASURE, 4 runs) vs P (3 of 4, err 1.45).
+- **Stage 3, trained Q (MEASURE, table from q_table.txt):** 469 / 463 / 466 / 466 mm, err 1.29 / 1.26 / 1.25 / 1.22, reward per step about 0.84.
+  | | Complete | Avg error | Spread |
+  |---|---|---|---|
+  | P | 3 of 4 | 1.45 (complete runs) | 1.21-1.97 |
+  | Q, PC table only | 4 of 4 | 3.02 | 2.91-3.08 |
+  | **Q, trained on the mat (17 episodes)** | **4 of 4** | **1.26** | **1.22-1.29** |
+  **Decision: keep Q-learning** (about 13% less error than P, no early losses, much more consistent). Caveats: 4 runs each, one straight stretch, 60 mm/s; check on curves and at 80 mm/s when it goes into the full follower.
+  - Trained table backed up in the project as `q_table_trained.dat` (the brick's copy is q_table.txt).

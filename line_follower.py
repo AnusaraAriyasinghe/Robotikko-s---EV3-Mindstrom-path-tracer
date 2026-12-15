@@ -46,6 +46,19 @@ Junction move (JUNCTION_ACTION):
   Readings above PAD_LEVEL mean a pad (green 32, red 46, yellow 56), not a
   junction: junction checks pause for PAD_IGNORE_MM after seeing one.
 
+Pads (checkpoints):
+  A reading above PAD_LEVEL (green 32, red 46, yellow 56), or "black" that a
+  quick RGB check says is BLUE (blue looks black in reflection mode), starts a
+  pad crossing: turn back to the heading the robot had while it was riding the
+  edge, switch the sensor to RGB, drive STRAIGHT across while naming every
+  reading (colors.py), until PAD_EXIT_READINGS non-pad readings in a row. The
+  pad is the colour seen at least PAD_MIN_READINGS times (edge blips ignored).
+  STOP_ON_PAD = "YELLOW" stops ON that pad (the mission ends inside yellow).
+  A junction can also read just over 30 (J6 read 31; green reads 32-34), so
+  after a bright reading the robot first creeps PAD_DECIDE_MM in RGB: if no pad
+  colour shows up it's the white tape, i.e. a junction. It backs up and the
+  junction move decides (take / pass / off).
+
 Edge switch (EDGE_SWITCH_EVERY_MM, for testing):
   Turn on the spot towards the line: the sensor sweeps across the white
   (reading goes up to about 26) and stops at the far edge (back down to about
@@ -65,6 +78,7 @@ from pybricks.parameters import Button
 from pybricks.robotics import DriveBase
 from pybricks.tools import wait, StopWatch
 import config
+import colors
 
 # ---- Tuning knobs: change these between runs ----
 FOLLOW_SIDE = "right"   # "right" or "left": which edge of the white line to follow
@@ -73,7 +87,9 @@ KP = 4.0            # deg/s of turning per point of error
 KD = 0.0            # switched off for the first runs
 SLOW_IN_TURNS = True  # slow down when the error is big (sharp corners)
 CORNER_MOVE = True  # line lost: drive on CORNER_DRIVE_ON, then turn on the spot to find it
-JUNCTION_ACTION = "off"    # "take", "pass" or "off": what to do at a branch on the followed side
+JUNCTION_ACTION = "pass"   # "take", "pass" or "off": what to do at a branch on the followed side
+STOP_ON_PAD = "YELLOW"     # "" = never stop on a pad, or e.g. "YELLOW": stop on that pad
+STOP_INTO_PAD_MM = 30      # stop when the sensor is this far onto that pad (from its first reading of it)
 EDGE_SWITCH_EVERY_MM = 0   # TEST: > 0 hops to the other edge every this many mm (0 = never)
 LOOP_MS = 10        # time between readings
 MAX_SECONDS = 30     # safety: stop after this long
@@ -99,6 +115,14 @@ PASS_MM = 60            # "pass": drive this far straight across the branch (tap
 SWITCH_WHITE = 22       # edge switch: the sensor has reached the white when the reading gets this high
 SWITCH_MAX_DEG = 60     # edge switch: give up (and turn back) if the far edge isn't found by then
 SWITCH_TURN_RATE = 45   # deg/s, slower than the search so the far edge isn't overshot
+PAD_MIN_READINGS = 8    # a pad colour must be seen this often to count (edge blips are 1-4)
+PAD_EXIT_READINGS = 5   # this many non-pad readings in a row = off the far side of the pad
+PAD_MAX_MM = 220        # never drive blind further than this (yellow is about 150 mm long)
+EDGE_OK_ERROR = 3       # while abs(error) is below this, remember the heading (riding the edge)
+PAD_DECIDE_MM = 12      # bright reading: creep this far in RGB; no pad colour by then = junction
+BRIGHT_IGNORE_MS = 500  # junctions off: ignore bright readings this long after deciding "junction"
+PAD_AIM_DEG = 4         # cross pads aimed this much TOWARDS the line, so any drift lands on the
+                        # white (smooth correction) instead of the black (line lost)
 
 ev3 = EV3Brick()
 color = ColorSensor(config.COLOR_SENSOR_PORT)
@@ -188,6 +212,75 @@ def switch_edge():
         wait(5)
 
 
+def looks_blue():
+    """Quick RGB check when the reflection says black: is it the blue pad?"""
+    color.rgb()                            # first reading after a mode switch can be old
+    blue = 0
+    for i in range(3):
+        if colors.classify(*color.rgb()) == "BLUE":
+            blue += 1
+        wait(5)
+    color.reflection()                     # back to reflection mode
+    return blue >= 2
+
+
+def cross_pad(sure=False):
+    """Drive straight across a pad in RGB mode, naming every reading.
+    sure=False (after a bright reading): if no pad colour shows up within
+    PAD_DECIDE_MM, it's the white tape (a junction): back up, return "junction".
+    Returns (pad colour or None or "junction", mm driven, True if it stopped ON STOP_ON_PAD)."""
+    robot.stop()
+    if edge_angle is not None and abs(edge_angle - robot.angle()) <= 30:
+        # straighten up as on the line, then aim a little towards the line
+        # (towards the line = left for the right edge, right for the left edge)
+        robot.turn(edge_angle - robot.angle() - SIDE * PAD_AIM_DEG)
+    color.rgb()                            # first reading after a mode switch can be old
+    start_mm = robot.distance()
+    counts = {}
+    not_pad = 0
+    stopped = False
+    stop_pad_start = None                  # robot.distance() at the first STOP_ON_PAD reading
+    robot.drive(SPEED, 0)
+    while True:
+        r, g, b = color.rgb()
+        name = colors.classify(r, g, b)
+        trace.append((watch.time(), r + g + b, 0, SPEED, "P" + name[0]))
+        travelled = robot.distance() - start_mm
+        most = 0
+        for k in counts:
+            most = max(most, counts[k])
+        if name in colors.PADS:
+            counts[name] = counts.get(name, 0) + 1
+            not_pad = 0
+            if name == STOP_ON_PAD and stop_pad_start is None:
+                stop_pad_start = robot.distance()
+            # Confirmed (enough readings) AND far enough onto it: stop.
+            if (STOP_ON_PAD and counts.get(STOP_ON_PAD, 0) >= PAD_MIN_READINGS
+                    and robot.distance() - stop_pad_start >= STOP_INTO_PAD_MM):
+                robot.stop()
+                stopped = True
+                break
+        else:
+            not_pad += 1
+            # Leave once we're past a real pad, or after 40 mm if no pad showed up.
+            if not_pad >= PAD_EXIT_READINGS and (most >= PAD_MIN_READINGS or travelled > 40):
+                break
+        if not sure and travelled >= PAD_DECIDE_MM and most < 3:
+            robot.stop()
+            robot.straight(-travelled)     # back to where the bright reading was
+            color.reflection()             # back to reflection mode
+            return "junction", 0, False
+        if travelled > PAD_MAX_MM:
+            break
+        wait(5)
+    color.reflection()                     # back to reflection mode for following
+    best = None
+    for k in counts:
+        if counts[k] >= PAD_MIN_READINGS and (best is None or counts[k] > counts[best]):
+            best = k
+    return best, robot.distance() - start_mm, stopped
+
+
 def side_name():
     return "right" if SIDE == 1 else "left"
 
@@ -200,7 +293,8 @@ def log(text):
 
 while True:
     show(["Line follower", "edge: " + FOLLOW_SIDE, "junction: " + JUNCTION_ACTION,
-          "KP {}  KD {}".format(KP, KD), "", "CENTER = go",
+          "stop on: " + (STOP_ON_PAD + " +{}mm".format(STOP_INTO_PAD_MM) if STOP_ON_PAD else "-"),
+          "KP {}  KD {}".format(KP, KD), "CENTER = go",
           "refl now {}".format(color.reflection())])
     # Wait for CENTER, updating the live reading so you can place the robot.
     if Button.CENTER in ev3.buttons.pressed():
@@ -211,8 +305,8 @@ while True:
 
 show(["Running...", "", "CENTER = stop"])
 # Written now (not only at the end), so a run that is killed still leaves a record.
-log("--- EDGE {} JUNCTION {} SPEED {} KP {} KD {} TARGET {:.1f} SLOW_IN_TURNS {} CORNER_MOVE {} CORNER_DRIVE_ON {}".format(
-    FOLLOW_SIDE, JUNCTION_ACTION, SPEED, KP, KD, TARGET, SLOW_IN_TURNS, CORNER_MOVE, config.CORNER_DRIVE_ON))
+log("--- EDGE {} JUNCTION {} STOP_ON_PAD {} SPEED {} KP {} KD {} TARGET {:.1f} SLOW_IN_TURNS {} CORNER_MOVE {} CORNER_DRIVE_ON {}".format(
+    FOLLOW_SIDE, JUNCTION_ACTION, STOP_ON_PAD or "-", SPEED, KP, KD, TARGET, SLOW_IN_TURNS, CORNER_MOVE, config.CORNER_DRIVE_ON))
 if EDGE_SWITCH_EVERY_MM > 0:
     log("  edge switch test: every {} mm".format(EDGE_SWITCH_EVERY_MM))
 watch = StopWatch()
@@ -233,6 +327,11 @@ white_start_angle = 0   # robot.angle() then
 pad_until_mm = -1       # no junction checks until robot.distance() passes this
 junctions = []          # one entry per junction move: (time s, distance mm, mm driven, degrees undone)
 last_switch_mm = 0      # robot.distance() at the last edge switch
+edge_angle = None       # robot.angle() the last time the sensor was riding the edge nicely
+pads_seen = []          # one entry per pad: (time s, distance mm, colour)
+check_pad = False       # set when a pad crossing should start (bright reading, or blue)
+pad_is_sure = False     # True when RGB already said BLUE (no need to decide pad / junction)
+bright_ignore_until = -1  # watch.time() until which bright readings are ignored
 
 while watch.time() < MAX_SECONDS * 1000:
     if Button.CENTER in ev3.buttons.pressed():
@@ -252,6 +351,48 @@ while watch.time() < MAX_SECONDS * 1000:
     robot.drive(speed, turn)
     last_error = error
     trace.append((watch.time(), reading, int(turn), int(speed), "F"))
+    if abs(error) < EDGE_OK_ERROR:
+        edge_angle = robot.angle()         # heading while riding the edge nicely
+
+    # ---- pad: bright (green / red / yellow) ----
+    if reading > PAD_LEVEL and watch.time() > bright_ignore_until:
+        check_pad = True
+    if check_pad:
+        check_pad = False
+        at_mm = robot.distance()
+        name, mm, stopped = cross_pad(pad_is_sure)
+        pad_is_sure = False
+        if name == "junction":
+            # White tape, not a pad: a junction on the followed side.
+            if JUNCTION_ACTION != "off":
+                result = junction_move(robot.distance(), robot.angle())
+                junctions.append((watch.time() / 1000, at_mm, result[0], result[1]))
+                log("  JUNCTION at {:.1f} s, {} mm from start: {} (bright, undid {} deg, drove {} mm)".format(
+                    watch.time() / 1000, at_mm, JUNCTION_ACTION, result[1], result[0]))
+            else:
+                bright_ignore_until = watch.time() + BRIGHT_IGNORE_MS
+                log("  bright at {:.1f} s, {} mm: white tape (junction), not a pad".format(
+                    watch.time() / 1000, at_mm))
+            white_count = 0
+            black_count = 0
+            last_error = 0
+            continue
+        if name is None:
+            log("  pad check at {:.1f} s, {} mm: no pad colour (crossed {} mm)".format(
+                watch.time() / 1000, at_mm, mm))
+        else:
+            pads_seen.append((watch.time() / 1000, at_mm, name))
+            log("  PAD {} at {:.1f} s, {} mm (crossed {} mm)".format(
+                name, watch.time() / 1000, at_mm, mm))
+            ev3.speaker.beep()
+        if stopped:
+            stop_reason = "stopped on " + STOP_ON_PAD
+            break
+        pad_until_mm = robot.distance() + PAD_IGNORE_MM   # pad edge blips aren't junctions
+        white_count = 0
+        black_count = 0
+        last_error = 0
+        continue
 
     # ---- edge switch test ----
     if EDGE_SWITCH_EVERY_MM > 0 and robot.distance() - last_switch_mm >= EDGE_SWITCH_EVERY_MM:
@@ -297,6 +438,13 @@ while watch.time() < MAX_SECONDS * 1000:
             black_start_mm = robot.distance()
     else:
         black_count = 0
+    if black_count == CONFIRM_READINGS:   # once per black spell
+        robot.stop()
+        if looks_blue():                   # blue pad, not the end of the line
+            check_pad = True
+            pad_is_sure = True
+            black_count = 0
+            continue
     if CORNER_MOVE and black_count >= CONFIRM_READINGS:
         result = corner_move(black_start_mm)
         if result is None:
@@ -341,14 +489,17 @@ log("average |error| {:.1f}, lost the line {} times ({:.1f} s in total), {:.1f} 
     error_sum / max(loops, 1), lost_count, lost_ms / 1000, watch.time() / max(loops, 1)))
 # Save the trace of the LAST run (overwritten each time) for a closer look on the PC.
 # mode: F = following the line, C = corner move (turning on the spot to find it),
-#       J = start of a junction move, S = edge switch
+#       J = start of a junction move, S = edge switch,
+#       P? = crossing a pad: reading column is R+G+B, second letter = colour name
+#            (PB = BLACK or BLUE, PW = WHITE, PG = GREEN, PR = RED, PY = YELLOW)
 show(["Saving trace..."])
 with open("follow_trace.csv", "w") as f:
     f.write("ms,reading,turn,speed,mode\n")
     for row in trace:
         f.write("{},{},{},{},{}\n".format(*row))
 
+log("pads seen: " + (", ".join([p[2] for p in pads_seen]) or "none"))
 show(["Stopped:", stop_reason, "", "{:.1f} s".format(seconds),
-      "lost {} times".format(lost_count)])
+      "pads: " + " ".join([p[2][0] for p in pads_seen])])
 ev3.speaker.beep()
 wait(3000)
