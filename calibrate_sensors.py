@@ -20,7 +20,7 @@ from pybricks.tools import wait, StopWatch
 import config
 
 # Edit these lists to match the real arena.
-SURFACES = ["WHITE floor", "BLACK line", "LINE EDGE", "START area",
+SURFACES = ["BLACK floor", "WHITE line", "LINE EDGE", "START area",
             "GREEN pad", "RED pad", "BLUE pad", "YELLOW pad"]
 IR_DISTANCES_CM = [5, 10, 15, 20, 30, 40]
 SAMPLES = 50

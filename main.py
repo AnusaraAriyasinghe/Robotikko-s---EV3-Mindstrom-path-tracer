@@ -2,4 +2,6 @@
 # The EV3 always starts main.py. To choose which program runs,
 # change the import below (only one import line should be active).
 
-import calibrate_sensors
+# import hardware_check
+# import calibrate_sensors
+import drive_calibration
