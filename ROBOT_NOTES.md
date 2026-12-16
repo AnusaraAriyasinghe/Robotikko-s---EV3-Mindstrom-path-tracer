@@ -279,3 +279,8 @@ Next: Q-learning line follower (step 4), then exploration (replaces the "route r
   | **Q, trained on the mat (17 episodes)** | **4 of 4** | **1.26** | **1.22-1.29** |
   **Decision: keep Q-learning** (about 13% less error than P, no early losses, much more consistent). Caveats: 4 runs each, one straight stretch, 60 mm/s; check on curves and at 80 mm/s when it goes into the full follower.
   - Trained table backed up in the project as `q_table_trained.dat` (the brick's copy is q_table.txt).
+
+## Step 4b: Q steering in the full follower
+- `line_follower.py`: `STEERING = "Q"` uses the learned table (P + correction) instead of plain P. Detection (junctions, pads, line ends) still runs every loop (about 13 ms); Q decides every 30 ms and holds the turn in between, as in training. Q's state is reset after every move. Table: q_table.txt on the brick, else q_table_trained.dat. Only used here, not trained.
+- PC test with a pretend robot (Q steering): red and blue crossed, bright junction taken. Not yet run on the robot.
+- Plan: (1) E1 -> J1 at 60 mm/s, should match q_follower (err 1.26); (2) the same at 80 mm/s, Q vs P; (3) a route with corners and pads.

@@ -1,5 +1,7 @@
 """
 Step 3: PID edge follower (baseline). The robot DRIVES in this program.
+Step 4: with STEERING = "Q" the steering comes from the Q-learning table
+(P rule + learned correction, see qlearn.py) instead of plain P.
 
 How it works:
   The colour sensor sits over the RIGHT EDGE of the white line, half on white,
@@ -66,6 +68,15 @@ Edge switch (EDGE_SWITCH_EVERY_MM, for testing):
   robot up. If the far edge isn't found within SWITCH_MAX_DEG, it turns back.
   For testing, EDGE_SWITCH_EVERY_MM > 0 switches every that many mm.
 
+Steering (STEERING):
+  "P": turn = KP x error (+ KD part), recalculated every loop (about 13 ms).
+  "Q": turn = P rule + the correction the learned table picks for the state.
+       The table was trained with one decision every 30 ms, so Q decides
+       every Q_STEP_MS and holds the turn in between (detection of junctions,
+       pads and line ends still runs every loop). The table is only USED here;
+       training happens in q_follower.py. Loaded from q_table.txt (learned on
+       the brick) or else q_table_trained.dat (the copy in the project).
+
 How to use:
   Put the robot on a straight part of the line with the sensor on the edge
   given by FOLLOW_SIDE. Press CENTER to start, CENTER again to stop.
@@ -79,10 +90,12 @@ from pybricks.robotics import DriveBase
 from pybricks.tools import wait, StopWatch
 import config
 import colors
+import qlearn
 
 # ---- Tuning knobs: change these between runs ----
 FOLLOW_SIDE = "right"   # "right" or "left": which edge of the white line to follow
-SPEED = 80          # mm/s forward. Start slow; speed up once it follows well.
+STEERING = "Q"          # "Q" = learned Q-table (P + correction), "P" = plain P (KP, KD below)
+SPEED = 60          # mm/s forward. Start slow; speed up once it follows well.
 KP = 4.0            # deg/s of turning per point of error
 KD = 0.0            # switched off for the first runs
 SLOW_IN_TURNS = True  # slow down when the error is big (sharp corners)
@@ -107,6 +120,18 @@ FOUND_LEVEL = LOST_LEVEL + 3   # about 10.5: sensor starts to see the line again
 # +1 for the right edge, -1 for the left edge. Multiplying by SIDE flips every
 # steering direction (positive turn = right, negative = left).
 SIDE = 1 if FOLLOW_SIDE == "right" else -1
+Q_STEP_MS = 30          # Q decides every 30 ms, as in training
+q_table = None
+q_source = "-"
+if STEERING == "Q":
+    q_table = qlearn.QTable()
+    for path in ("q_table.txt", "q_table_trained.dat"):
+        if q_table.load(path):
+            q_source = path
+            break
+    else:
+        STEERING = "P"          # no table found: fall back to plain P
+        q_source = "none found, using P"
 JUNCTION_LEVEL = config.WHITE_REFLECTION   # 26: full white = branch on the followed side
 JUNCTION_READINGS = 4   # this many full-white readings in a row = junction (about 50 ms)
 PAD_LEVEL = 30          # above this it's a pad, not the white tape
@@ -281,6 +306,13 @@ def cross_pad(sure=False):
     return best, robot.distance() - start_mm, stopped
 
 
+def reset_q():
+    """After a move (junction, corner, pad, switch): start Q's state afresh."""
+    global q_prev_error, q_next_ms
+    q_prev_error = 0.0
+    q_next_ms = 0
+
+
 def side_name():
     return "right" if SIDE == 1 else "left"
 
@@ -292,7 +324,7 @@ def log(text):
 
 
 while True:
-    show(["Line follower", "edge: " + FOLLOW_SIDE, "junction: " + JUNCTION_ACTION,
+    show(["Line follower", "edge: " + FOLLOW_SIDE + "  steer: " + STEERING, "junction: " + JUNCTION_ACTION,
           "stop on: " + (STOP_ON_PAD + " +{}mm".format(STOP_INTO_PAD_MM) if STOP_ON_PAD else "-"),
           "KP {}  KD {}".format(KP, KD), "CENTER = go",
           "refl now {}".format(color.reflection())])
@@ -305,12 +337,15 @@ while True:
 
 show(["Running...", "", "CENTER = stop"])
 # Written now (not only at the end), so a run that is killed still leaves a record.
-log("--- EDGE {} JUNCTION {} STOP_ON_PAD {} SPEED {} KP {} KD {} TARGET {:.1f} SLOW_IN_TURNS {} CORNER_MOVE {} CORNER_DRIVE_ON {}".format(
-    FOLLOW_SIDE, JUNCTION_ACTION, STOP_ON_PAD or "-", SPEED, KP, KD, TARGET, SLOW_IN_TURNS, CORNER_MOVE, config.CORNER_DRIVE_ON))
+log("--- EDGE {} STEERING {} (table {}) JUNCTION {} STOP_ON_PAD {} SPEED {} KP {} KD {} TARGET {:.1f} SLOW_IN_TURNS {} CORNER_MOVE {} CORNER_DRIVE_ON {}".format(
+    FOLLOW_SIDE, STEERING, q_source, JUNCTION_ACTION, STOP_ON_PAD or "-", SPEED, KP, KD, TARGET, SLOW_IN_TURNS, CORNER_MOVE, config.CORNER_DRIVE_ON))
 if EDGE_SWITCH_EVERY_MM > 0:
     log("  edge switch test: every {} mm".format(EDGE_SWITCH_EVERY_MM))
 watch = StopWatch()
 last_error = 0
+q_prev_error = 0.0      # Q: the error at the previous decision (for "which way is it moving")
+q_next_ms = 0           # Q: time of the next decision
+q_turn = 0              # Q: the turn decided last, held until the next decision
 loops = 0
 error_sum = 0           # to work out the average size of the error
 lost_ms = 0             # total time with the sensor only on black
@@ -343,7 +378,14 @@ while watch.time() < MAX_SECONDS * 1000:
     # line. Treat anything brighter than white as plain white, so a pad causes
     # a normal correction instead of a wild spin.
     error = min(reading, config.WHITE_REFLECTION) - TARGET
-    turn = SIDE * (KP * error + KD * (error - last_error))
+    if STEERING == "Q":
+        if watch.time() >= q_next_ms:
+            q_turn = qlearn.turn_of(error, q_table.best(qlearn.state_of(error, q_prev_error)))
+            q_prev_error = error
+            q_next_ms = watch.time() + Q_STEP_MS
+        turn = SIDE * q_turn
+    else:
+        turn = SIDE * (KP * error + KD * (error - last_error))
     speed = SPEED
     if SLOW_IN_TURNS:
         # error 0 -> full speed, error MAX_ERROR or more -> stop and turn on the spot
@@ -376,6 +418,7 @@ while watch.time() < MAX_SECONDS * 1000:
             white_count = 0
             black_count = 0
             last_error = 0
+            reset_q()
             continue
         if name is None:
             log("  pad check at {:.1f} s, {} mm: no pad colour (crossed {} mm)".format(
@@ -392,6 +435,7 @@ while watch.time() < MAX_SECONDS * 1000:
         white_count = 0
         black_count = 0
         last_error = 0
+        reset_q()
         continue
 
     # ---- edge switch test ----
@@ -407,6 +451,7 @@ while watch.time() < MAX_SECONDS * 1000:
         white_count = 0
         black_count = 0
         last_error = 0
+        reset_q()
         continue
 
     # ---- junction move: a branch on the followed side? ----
@@ -429,6 +474,7 @@ while watch.time() < MAX_SECONDS * 1000:
         white_count = 0
         black_count = 0
         last_error = 0
+        reset_q()
         continue
 
     # ---- corner move: line really gone? ----
@@ -459,6 +505,7 @@ while watch.time() < MAX_SECONDS * 1000:
             lost_since = None
         black_count = 0
         last_error = 0
+        reset_q()
         continue
 
     # ---- bookkeeping for the results ----
